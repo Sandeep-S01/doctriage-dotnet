@@ -1,0 +1,8 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+
+# Model weights are large binaries — distribute via Kaggle Models / notebook, not git
+models/*.onnx

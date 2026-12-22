@@ -1,0 +1,55 @@
+{
+  "class_names": [
+    "advertisement",
+    "budget",
+    "email",
+    "file_folder",
+    "form",
+    "handwritten",
+    "invoice",
+    "letter",
+    "memo",
+    "news_article",
+    "presentation",
+    "questionnaire",
+    "resume",
+    "scientific_publication",
+    "scientific_report",
+    "specification"
+  ],
+  "class_to_idx": {
+    "advertisement": 0,
+    "budget": 1,
+    "email": 2,
+    "file_folder": 3,
+    "form": 4,
+    "handwritten": 5,
+    "invoice": 6,
+    "letter": 7,
+    "memo": 8,
+    "news_article": 9,
+    "presentation": 10,
+    "questionnaire": 11,
+    "resume": 12,
+    "scientific_publication": 13,
+    "scientific_report": 14,
+    "specification": 15
+  },
+  "preprocess": {
+    "input": "single document page image (RGB or grayscale)",
+    "resize": [
+      224,
+      224
+    ],
+    "grayscale_to_rgb": true,
+    "scale": "x/255 then (x-0.5)/0.5",
+    "input_name": "pixel_values",
+    "output_name": "logits",
+    "input_shape": [
+      "batch",
+      3,
+      224,
+      224
+    ]
+  }
+}
