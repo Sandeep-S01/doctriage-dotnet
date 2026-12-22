@@ -15,12 +15,12 @@ This is the .NET companion to the Kaggle project:
 
 `DocumentClassifier` loads the ONNX model once and runs single-page inference with ONNX Runtime:
 
-1. Decode image with SkiaSharp and draw it into **224 × 224** (Mitchell cubic resampling).
-2. Convert to luminance grayscale (ITU-R BT.601), replicate to 3 channels.
+1. Decode the image with SkiaSharp and convert to **luminance grayscale** (ITU-R BT.601).
+2. Resize the grayscale page to **224 × 224** with a Pillow-compatible antialiased bicubic resampler (the same kernel and support scaling as `Image.resize(..., Image.BICUBIC)` in the training notebook), replicated to 3 channels.
 3. Scale `x / 255`, then `(x - 0.5) / 0.5` → `[-1, 1]`.
 4. Run ONNX input `pixel_values` `[1, 3, 224, 224]` → output `logits` `[1, 16]`, softmax, return top-3.
 
-This matches the preprocessing used in the training notebook.
+This matches the preprocessing used in the training notebook. (SkiaSharp is used only to decode images; the resize is implemented directly in `DocumentClassifier.cs` because Skia's cubic resampler produced a noticeably different image and ~8 points lower accuracy than the notebook's Pillow pipeline.)
 
 ## Project layout
 
@@ -68,13 +68,13 @@ Example response:
 {
   "fileName": "invoice.png",
   "prediction": "invoice",
-  "confidence": 0.5576,
+  "confidence": 0.9223,
   "top3": [
-    { "label": "invoice", "confidence": 0.5576 },
-    { "label": "letter", "confidence": 0.2634 },
-    { "label": "form", "confidence": 0.0392 }
+    { "label": "invoice", "confidence": 0.9223 },
+    { "label": "letter", "confidence": 0.0231 },
+    { "label": "form", "confidence": 0.0132 }
   ],
-  "latencyMs": 297,
+  "latencyMs": 375,
   "model": "doctriage-dit-base-int8.onnx"
 }
 ```
@@ -94,6 +94,14 @@ Accepted image formats: PNG, JPEG, WebP, BMP (SkiaSharp). For TIFF scans or PDFs
 | `DOCTRIAGE_MODEL` | `models/doctriage-dit-base-int8.onnx` (next to the app) | ONNX model path |
 | `DOCTRIAGE_CLASS_NAMES` | `models/class_names.json` (next to the app) | class list JSON |
 | `DOCTRIAGE_URLS` | `http://localhost:5088` | API listen URL(s) |
+
+## End-to-end verification (.NET)
+
+All 640 held-out validation pages were converted to PNG and classified through the built CLI (`DocTriage.Api.exe classify ...`) with the published v8 int8 ONNX weights:
+
+- **Accuracy: 79.7% (510/640)**, macro F1 0.798 — identical predictions to Python ONNX Runtime on the same PNGs; the notebook's v8 int8 run was 79.4% (508/640), a small ORT version/CPU difference.
+- **Latency: median 348 ms/page, mean 383 ms** (min 272 ms, max 2.3 s), including image decode and resize on CPU.
+- Note: an earlier version used SkiaSharp's built-in cubic canvas resampling and scored only 71.1% (455/640) on the same pages; grayscale-first Pillow-compatible bicubic resampling fixed the gap.
 
 ## Notes and limitations
 

@@ -11,10 +11,10 @@ public sealed record Prediction(string Label, double Confidence);
 /// Loads the exported DocTriage ONNX model (DiT-base, 16 document classes) and runs
 /// single-page inference on the CPU with ONNX Runtime.
 ///
-/// Preprocessing matches the training notebook exactly:
-///   1. Decode image, draw it into 224 x 224 with high-quality cubic resampling.
-///   2. Convert to luminance grayscale (ITU-R BT.601), replicate to 3 channels.
-///   3. Scale: x / 255, then (x - 0.5) / 0.5  -> range [-1, 1].
+/// Preprocessing matches the training notebook (Pillow `Image.open(...).convert("L").resize((224, 224), Image.BICUBIC)`):
+///   1. Decode image, convert to luminance grayscale (ITU-R BT.601).
+///   2. Resize the grayscale image to 224 x 224 with Pillow-compatible antialiased bicubic resampling.
+///   3. Scale: x / 255, then (x - 0.5) / 0.5  -> range [-1, 1]; replicate to 3 channels.
 ///   4. Feed float32 tensor [1, 3, 224, 224] as "pixel_values"; read "logits" [1, 16].
 /// </summary>
 public sealed class DocumentClassifier : IDisposable
@@ -91,30 +91,102 @@ public sealed class DocumentClassifier : IDisposable
     private static float[] PreparePixels(SKBitmap source)
     {
         const int n = ImageSize * ImageSize;
-        var data = new float[3 * n];
+        int sw = source.Width;
+        int sh = source.Height;
 
-        var info = new SKImageInfo(ImageSize, ImageSize, SKColorType.Rgba8888, SKAlphaType.Unpremul);
-        using var resized = new SKBitmap(info);
-        using (var canvas = new SKCanvas(resized))
-        {
-            canvas.Clear(SKColors.White);
-            using var paint = new SKPaint { IsAntialias = true };
-            canvas.DrawBitmap(source, SKRect.Create(0, 0, ImageSize, ImageSize),
-                new SKSamplingOptions(SKCubicResampler.Mitchell), paint);
-            canvas.Flush();
-        }
-
-        var colors = resized.Pixels; // SKColor[] of length n
-        for (int i = 0; i < n; i++)
+        // 1) Grayscale first, like Pillow's convert("L").
+        var colors = source.Pixels;
+        var gray = new byte[sw * sh];
+        for (int i = 0; i < gray.Length; i++)
         {
             var c = colors[i];
-            float lum = (0.299f * c.Red + 0.587f * c.Green + 0.114f * c.Blue) / 255f;
-            float v = (lum - 0.5f) / 0.5f;
-            data[i] = v;
-            data[n + i] = v;
-            data[2 * n + i] = v;
+            if (c.Red == c.Green && c.Green == c.Blue)
+                gray[i] = c.Red;
+            else
+                gray[i] = ToByte(0.299f * c.Red + 0.587f * c.Green + 0.114f * c.Blue);
         }
-        return data;
+
+        // 2) Pillow-compatible antialiased bicubic resize (separable, grayscale only).
+        var hcoef = ResampleCoeffs(sw, ImageSize);
+        var vcoef = ResampleCoeffs(sh, ImageSize);
+        var tmp = new byte[sh * ImageSize];
+        for (int y = 0; y < sh; y++)
+        {
+            int row = y * sw;
+            for (int x = 0; x < ImageSize; x++)
+            {
+                var (start, weights) = hcoef[x];
+                float sum = 0f;
+                for (int k = 0; k < weights.Length; k++)
+                    sum += gray[row + start + k] * weights[k];
+                tmp[y * ImageSize + x] = ToByte(sum);
+            }
+        }
+
+        var pixels = new float[3 * n];
+        for (int y = 0; y < ImageSize; y++)
+        {
+            var (start, weights) = vcoef[y];
+            for (int x = 0; x < ImageSize; x++)
+            {
+                float sum = 0f;
+                for (int k = 0; k < weights.Length; k++)
+                    sum += tmp[(start + k) * ImageSize + x] * weights[k];
+                byte grayValue = ToByte(sum);
+                float v = grayValue / 255f;
+                v = (v - 0.5f) / 0.5f;
+                int idx = y * ImageSize + x;
+                pixels[idx] = v;
+                pixels[n + idx] = v;
+                pixels[2 * n + idx] = v;
+            }
+        }
+        return pixels;
+    }
+
+    private static byte ToByte(float value)
+    {
+        int rounded = (int)MathF.Round(value);
+        return (byte)(rounded < 0 ? 0 : rounded > 255 ? 255 : rounded);
+    }
+
+    // Pillow's BICUBIC filter kernel (Catmull-Rom-style a = -0.5, support 2).
+    private static float Bicubic(float x)
+    {
+        x = MathF.Abs(x);
+        if (x < 1f) return (1.5f * x - 2.5f) * x * x + 1f;
+        if (x < 2f) return ((-0.5f * x + 2.5f) * x - 4f) * x + 2f;
+        return 0f;
+    }
+
+    private static (int Start, float[] Weights)[] ResampleCoeffs(int inSize, int outSize)
+    {
+        double scale = (double)inSize / outSize;
+        double filterScale = Math.Max(scale, 1.0);
+        double support = 2.0 * filterScale;
+        var result = new (int, float[])[outSize];
+        for (int xx = 0; xx < outSize; xx++)
+        {
+            double center = (xx + 0.5) * scale;
+            int xmin = (int)Math.Floor(center - support + 0.5);
+            if (xmin < 0) xmin = 0;
+            int xmax = (int)Math.Floor(center + support + 0.5);
+            if (xmax > inSize) xmax = inSize;
+            int count = xmax - xmin;
+            var weights = new float[count];
+            double total = 0;
+            for (int x = 0; x < count; x++)
+            {
+                double w = Bicubic((float)((x + xmin - center + 0.5) / filterScale));
+                weights[x] = (float)w;
+                total += w;
+            }
+            if (total != 0)
+                for (int x = 0; x < count; x++)
+                    weights[x] = (float)(weights[x] / total);
+            result[xx] = (xmin, weights);
+        }
+        return result;
     }
 
     public void Dispose() => _session.Dispose();
